@@ -1,16 +1,15 @@
-# River PWM Rust
+# NWM
 
 A tiling window manager for the [River Wayland compositor](https://github.com/riverwm/river), written in Rust.
 
-This is a port of [river-pwm](https://github.com/pinpox/river-pwm) from Python to Rust.
-
 ## Features
 
-- **Multiple Layouts**: Tile, Grid, Monocle, Three Column
+- **Multiple Layouts**: Tile, Grid, Monocle, Three Column, Centered Master, Tabbed
 - **Workspaces**: 9 virtual workspaces per output
 - **Key Bindings**: Configurable keyboard shortcuts
 - **Multi-Output**: Full support for multiple monitors
 - **IPC Support**: i3-compatible IPC for external tools
+- **Decorations**: Customizable window decorations and borders
 
 ## Installation
 
@@ -24,14 +23,14 @@ nix develop
 nix build .#default
 
 # Run the binary
-./result/bin/river-pwm-rs
+./result/bin/nwm
 ```
 
 ### From Source
 
 ```bash
 # Clone and enter directory
-cd river-pwm-rs
+cd nwm
 
 # With Nix
 nix develop
@@ -86,22 +85,27 @@ cargo build --features wayland
 ## Project Structure
 
 ```
-river-pwm-rs/
+nwm/
 ├── Cargo.toml              # Rust dependencies
 ├── flake.nix              # Nix flake configuration
 ├── shell.nix              # Non-flake Nix shell
 ├── src/
-│   ├── main.rs            # WindowManager core
-│   ├── bindings/          # Keyboard/mouse bindings
-│   ├── event.rs          # Pub/sub event system
-│   ├── event_loop.rs     # calloop event loop
-│   ├── ipc.rs           # i3-compatible IPC
-│   ├── layouts/          # Layout algorithms
-│   ├── objects.rs        # Window/Output/Seat types
-│   ├── protocol.rs       # Protocol types
-│   ├── river.rs         # River protocol integration
-│   ├── river_protocol.rs # River protocol bindings
-│   └── wayland.rs       # Wayland connection
+│   ├── main.rs            # Entry point
+│   ├── lib.rs             # Library root
+│   ├── config.rs          # Configuration
+│   ├── compositor.rs      # Wayland compositor
+│   ├── seat.rs            # Input seat
+│   ├── output.rs          # Display output
+│   ├── window.rs          # Window management
+│   ├── layout/
+│   │   ├── mod.rs         # Layout trait & implementations
+│   │   ├── tile.rs        # Tile layout
+│   │   ├── grid.rs        # Grid layout
+│   │   ├── monocle.rs     # Monocle layout
+│   │   └── three_col.rs   # Three column layout
+│   ├── xkb.rs             # Keyboard handling
+│   ├── cursor.rs          # Cursor management
+│   └── command.rs         # IPC commands
 ```
 
 ## Key Bindings
@@ -116,10 +120,13 @@ Default bindings (using Alt as modifier):
 | `Alt+J/K` | Focus next/prev |
 | `Alt+Space` | Cycle layout |
 | `Alt+1-9` | Switch workspace |
+| `Alt+Shift+1-9` | Move window to workspace |
+| `Alt+Shift+J/K` | Swap windows |
+| `Alt+H/L` | Decrease/increase master area |
 
 ## Configuration
 
-Create a `river-pwm-rs.toml` config file:
+Create a `nwm.toml` config file:
 
 ```toml
 # Terminal emulator
@@ -136,15 +143,28 @@ border_width = 2
 
 # Layouts to cycle through
 layouts = ["tile", "grid", "monocle"]
+
+# Border colors (RGBA)
+[colors]
+unfocused = [0x4C, 0x4C, 0x4C, 0xFF]
+focused = [0x52, 0x94, 0xE2, 0xFF]
 ```
 
 ## Architecture
 
-The window manager follows an event-driven architecture:
+The window manager follows an event-driven architecture using [calloop](https://github.com/Smithay/calloop):
 
 ```
-Wayland Event → Event Loop → Event Bus → Handlers → Actions
+Wayland → EventLoop → Handler → Action → Wayland
 ```
+
+### Core Components
+
+- **Compositor**: Manages Wayland connection and global objects
+- **Seat**: Handles keyboard and pointer input
+- **Output**: Represents display monitors
+- **Window**: Client window management
+- **Layout**: Window arrangement algorithms
 
 ### State Machine
 
