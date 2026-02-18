@@ -1,0 +1,263 @@
+//! River Protocol Bindings
+//!
+//! Protocol type definitions for river-window-management-v1.
+//! See https://github.com/riverwm/river/blob/master/protocol/river-window-management-v1.xml
+
+use bitflags::bitflags;
+
+// ============ River Window Management V1 ============
+
+pub const RIVER_WINDOW_MANAGEMENT_V1_GET_RIVER_WINDOW_MANAGER: u32 = 0;
+pub const RIVER_WINDOW_MANAGEMENT_V1_DESTROY: u32 = 1;
+
+pub const RIVER_WINDOW_V1_CONFIGURE: u32 = 0;
+pub const RIVER_WINDOW_V1_CLOSE: u32 = 1;
+pub const RIVER_WINDOW_V1_SET_FULLSCREEN: u32 = 2;
+pub const RIVER_WINDOW_V1_UNSET_FULLSCREEN: u32 = 3;
+pub const RIVER_WINDOW_V1_SET_TILED: u32 = 4;
+pub const RIVER_WINDOW_V1_UNSET_TILED: u32 = 5;
+pub const RIVER_WINDOW_V1_SET_FOCUSED: u32 = 6;
+pub const RIVER_WINDOW_V1_UNSET_FOCUSED: u32 = 7;
+pub const RIVER_WINDOW_V1_SET_BORDERS: u32 = 8;
+
+// ============ Error Types ============
+
+#[derive(Debug, thiserror::Error)]
+pub enum RiverWmError {
+    #[error("invalid serial")]
+    InvalidSerial,
+    #[error("invalid bounds")]
+    InvalidBounds,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RiverWindowError {
+    #[error("invalid serial")]
+    InvalidSerial,
+    #[error("already constructed")]
+    AlreadyConstructed,
+}
+
+// ============ Bitfield Types ============
+
+/// Window edge flags for resizing
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct WindowEdges: u32 {
+        const TOP = 1;
+        const BOTTOM = 2;
+        const LEFT = 4;
+        const RIGHT = 8;
+        const TOP_LEFT = Self::TOP.bits() | Self::LEFT.bits();
+        const TOP_RIGHT = Self::TOP.bits() | Self::RIGHT.bits();
+        const BOTTOM_LEFT = Self::BOTTOM.bits() | Self::LEFT.bits();
+        const BOTTOM_RIGHT = Self::BOTTOM.bits() | Self::RIGHT.bits();
+    }
+}
+
+/// Window capabilities advertised to clients
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct WindowCapabilities: u32 {
+        const NONE = 0;
+        const MAXIMIZE = 1;
+        const FULLSCREEN = 2;
+    }
+}
+
+// ============ Request/Response Types ============
+
+/// Request to configure a window
+#[derive(Debug, Clone)]
+pub struct ConfigureRequest {
+    /// Serial for the configure event
+    pub serial: u32,
+    /// Whether the window should be focused
+    pub focused: bool,
+    /// Requested dimensions (0 if not set)
+    pub width: u32,
+    /// Requested dimensions (0 if not set)
+    pub height: u32,
+    /// Edge flags for tiled state
+    pub tiled_edges: WindowEdges,
+}
+
+impl Default for ConfigureRequest {
+    fn default() -> Self {
+        Self {
+            serial: 0,
+            focused: false,
+            width: 0,
+            height: 0,
+            tiled_edges: WindowEdges::empty(),
+        }
+    }
+}
+
+/// Border configuration
+#[derive(Debug, Clone, Default)]
+pub struct BorderConfig {
+    /// Border color (RGBA)
+    pub color: u32,
+    /// Border width in pixels
+    pub width: i32,
+    /// Text color (RGBA)
+    pub text_color: u32,
+}
+
+/// Tags for workspaces (up to 32 tags)
+#[derive(Debug, Clone, Default)]
+pub struct Tags(u32);
+
+impl Tags {
+    /// Create empty tags
+    pub fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Create tag with single bit set
+    pub fn from_index(index: u32) -> Self {
+        if index < 32 {
+            Self(1 << index)
+        } else {
+            Self(0)
+        }
+    }
+
+    /// Check if a tag is set
+    pub fn has(&self, index: u32) -> bool {
+        index < 32 && (self.0 & (1 << index)) != 0
+    }
+
+    /// Get raw bits
+    pub fn bits(&self) -> u32 {
+        self.0
+    }
+}
+
+/// XKB state for key bindings
+#[derive(Debug, Clone, Default)]
+pub struct XkbState {
+    /// Keycode
+    pub keycode: u32,
+    /// Modifiers state
+    pub mods_depressed: u32,
+    /// Modifiers latched
+    pub mods_latched: u32,
+    /// Modifiers locked
+    pub mods_locked: u32,
+    /// Group
+    pub group: u32,
+}
+
+// ============ Event Types ============
+
+/// Event when a new window is created
+#[derive(Debug, Clone)]
+pub struct WindowCreatedEvent {
+    /// Window ID assigned by River
+    pub id: u32,
+    /// App ID of the window
+    pub app_id: String,
+}
+
+/// Event when window title changes
+#[derive(Debug, Clone)]
+pub struct TitleChangedEvent {
+    /// Window ID
+    pub id: u32,
+    /// New title
+    pub title: String,
+}
+
+/// Event when window app_id changes
+#[derive(Debug, Clone)]
+pub struct AppIdChangedEvent {
+    /// Window ID
+    pub id: u32,
+    /// New app ID
+    pub app_id: String,
+}
+
+/// Event when output is created
+#[derive(Debug, Clone)]
+pub struct OutputCreatedEvent {
+    /// Output name
+    pub name: String,
+}
+
+/// Event when output is destroyed
+#[derive(Debug, Clone)]
+pub struct OutputDestroyedEvent {
+    /// Output name
+    pub name: String,
+}
+
+/// Event when focus changes
+#[derive(Debug, Clone)]
+pub struct FocusChangedEvent {
+    /// Currently focused window IDs (in order)
+    pub windows: Vec<u32>,
+}
+
+/// Event for cursor position
+#[derive(Debug, Clone)]
+pub struct CursorPositionEvent {
+    /// X position
+    pub x: f64,
+    /// Y position
+    pub y: f64,
+}
+
+/// Button event
+#[derive(Debug, Clone)]
+pub struct ButtonEvent {
+    /// Button number
+    pub button: u32,
+    /// XKB state at time of press
+    pub xkb_state: XkbState,
+}
+
+/// Key event
+#[derive(Debug, Clone)]
+pub struct KeyEvent {
+    /// Keycode
+    pub keycode: u32,
+    /// XKB state at time of press
+    pub xkb_state: XkbState,
+}
+
+/// Drag event
+#[derive(Debug, Clone)]
+pub struct DragEvent {
+    /// Button being dragged
+    pub button: u32,
+    /// Current cursor position
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    /// XKB state
+    pub xkb_state: XkbState,
+}
+
+// ============ River State ============
+
+/// River WM state machine states
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiverState {
+    /// Initial state
+    Idle,
+    /// Proposing window dimensions
+    ManageStart,
+    /// Finalizing management
+    ManageFinish,
+    /// Proposing layout
+    RenderStart,
+    /// Finalizing render
+    RenderFinish,
+}
+
+impl Default for RiverState {
+    fn default() -> Self {
+        Self::Idle
+    }
+}

@@ -1,0 +1,64 @@
+[package]
+name = "nwm"
+version = "0.1.0"
+edition = "2021"
+description = "A tiling window manager for River Wayland compositor, written in Rust"
+authors = ["Your Name"]
+
+[[bin]]
+name = "nwm"
+path = "src/main.rs"
+
+[lib]
+name = "nwm"
+path = "src/lib.rs"
+
+[workspace]
+
+[features]
+default = ["wayland"]
+wayland = [
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:calloop",
+    "dep:nix",
+]
+
+[dependencies]
+# Wayland protocol handling
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.31", features = ["unstable", "client"], optional = true }
+
+# Event loop
+calloop = { version = "0.13", optional = true }
+
+# Concurrency
+tokio = { version = "1", features = ["full"] }
+
+# Logging
+env_logger = "0.11"
+log = "0.4"
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# XKB keyboard handling
+xkbcommon = "0.7"
+
+# IPC
+nix = { version = "0.28", optional = true }
+
+# Data structures
+ahash = "0.8"
+
+# Bitflags for bitfield types
+bitflags = "2"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Signals
+signal-hook = "0.3"
