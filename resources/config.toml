@@ -1,0 +1,42 @@
+# NWM Configuration File
+# Copy this file to ~/.config/nwm/config.toml and customize it.
+
+# Terminal emulator command
+terminal = "foot"
+
+# Application launcher command
+launcher = "fuzzel"
+
+# Gap between windows in pixels
+gap = 4
+
+# Border width in pixels
+border_width = 2
+
+# Layouts to cycle through (in order)
+layouts = ["tile", "grid", "monocle", "three-column", "centered-master", "tabbed"]
+
+# Number of workspaces
+workspaces = 9
+
+# Behavior settings
+focus_follows_mouse = true
+mouse_follows_focus = false
+
+# Colors (RGBA format)
+[colors]
+unfocused = [76, 76, 76, 255]
+focused = [82, 148, 226, 255]
+urgent = [255, 85, 85, 255]
+background = [30, 30, 30, 255]
+
+# Decoration settings
+[decoration]
+border_width = 2
+border_radius = 0
+title_height = 24
+font_family = "sans-serif"
+font_size = 12
+show_title = true
+repeat_delay = 600
+repeat_rate = 25

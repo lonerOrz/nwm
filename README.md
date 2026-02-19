@@ -126,28 +126,63 @@ Default bindings (using Alt as modifier):
 
 ## Configuration
 
-Create a `nwm.toml` config file:
+NWM uses a TOML configuration file. The configuration is loaded from:
+
+1. `~/.config/nwm/config.toml` (user configuration)
+2. Built-in defaults (if no user config exists)
+
+### Default Configuration
+
+A default configuration file is provided. On first run, NWM will use the built-in defaults.
+
+To create a user configuration file with all default values:
+
+```bash
+mkdir -p ~/.config/nwm
+cp /path/to/nwm/resources/config.toml ~/.config/nwm/config.toml
+```
+
+### Configuration Options
 
 ```toml
-# Terminal emulator
+# Terminal emulator command
 terminal = "foot"
 
-# Application launcher
+# Application launcher command
 launcher = "fuzzel"
 
-# Gap between windows
+# Gap between windows in pixels
 gap = 4
 
-# Border width
+# Border width in pixels
 border_width = 2
 
-# Layouts to cycle through
-layouts = ["tile", "grid", "monocle"]
+# Number of workspaces
+workspaces = 9
 
-# Border colors (RGBA)
+# Layouts to cycle through
+layouts = ["tile", "grid", "monocle", "three-column", "centered-master", "tabbed"]
+
+# Colors (RGBA format)
 [colors]
 unfocused = [0x4C, 0x4C, 0x4C, 0xFF]
 focused = [0x52, 0x94, 0xE2, 0xFF]
+urgent = [0xFF, 0x55, 0x55, 0xFF]
+background = [0x1E, 0x1E, 0x1E, 0xFF]
+
+# Decoration settings
+[decoration]
+border_width = 2
+border_radius = 0
+title_height = 24
+font_family = "sans-serif"
+font_size = 12
+show_title = true
+
+# Behavior settings
+[behavior]
+focus_follows_mouse = true
+mouse_follows_focus = false
 ```
 
 ## Architecture
