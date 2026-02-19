@@ -22,6 +22,7 @@ wayland = [
     "dep:wayland-protocols",
     "dep:calloop",
     "dep:nix",
+    "dep:calloop_ws",
 ]
 
 [dependencies]
@@ -31,6 +32,7 @@ wayland-protocols = { version = "0.31", features = ["unstable", "client"], optio
 
 # Event loop
 calloop = { version = "0.13", optional = true }
+calloop_ws = { version = "0.4", optional = true, package = "calloop-wayland-source" }
 
 # Concurrency
 tokio = { version = "1", features = ["full"] }
@@ -62,3 +64,6 @@ toml = "0.8"
 
 # Signals
 signal-hook = "0.3"
+
+# Config
+dirs = "5"

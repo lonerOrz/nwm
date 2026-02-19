@@ -1,20 +1,21 @@
-//! IPC Server Module
+//! IPC Server for external tools (waybar, i3status, etc.)
 //!
-//! i3-compatible IPC server for external tools like Waybar.
+//! Implements i3-compatible IPC protocol for window manager communication.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// i3 IPC magic bytes
-const MAGIC: &[u8] = b"i3-ipc";
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
-/// Message types (matches i3 IPC protocol)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MessageType {
+use crate::compositor::Compositor;
+
+/// IPC message types (i3 compatible)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum IpcMessageType {
     RunCommand = 0,
     GetWorkspaces = 1,
     Subscribe = 2,
@@ -30,9 +31,10 @@ pub enum MessageType {
     GetBindingState = 12,
 }
 
-/// Event types (matches i3 IPC protocol)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventType {
+/// IPC event types
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum IpcEventType {
     Workspace = 0x80000000,
     Output = 0x80000001,
     Mode = 0x80000002,
@@ -43,353 +45,316 @@ pub enum EventType {
     Tick = 0x80000007,
 }
 
-/// IPC client connection
-#[derive(Clone)]
-pub struct IpcClient {
-    socket: Arc<Mutex<std::os::unix::net::UnixStream>>,
-    subscribed_events: Arc<Mutex<Vec<String>>>,
+/// IPC Header
+#[derive(Debug)]
+pub struct IpcHeader {
+    pub message_type: u32,
+    pub payload_size: u32,
 }
 
-impl IpcClient {
-    fn new(socket: std::os::unix::net::UnixStream) -> Self {
+impl IpcHeader {
+    pub fn new(message_type: IpcMessageType, payload_size: u32) -> Self {
         Self {
-            socket: Arc::new(Mutex::new(socket)),
-            subscribed_events: Arc::new(Mutex::new(Vec::new())),
+            message_type: message_type as u32,
+            payload_size,
         }
     }
 
-    fn is_subscribed(&self, event: &str) -> bool {
-        let events = self.subscribed_events.lock().unwrap();
-        events.iter().any(|e| e == event || e == "*")
+    pub fn from_bytes(data: &[u8; 12]) -> Self {
+        let message_type = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let payload_size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+        Self {
+            message_type,
+            payload_size,
+        }
     }
 
-    fn send_message(&self, msg_type: u32, payload: &[u8]) -> Result<(), std::io::Error> {
-        let mut socket = self.socket.lock().unwrap();
-        let data_len = payload.len() as u32;
-
-        // Header: magic (6 bytes) + length (4 bytes) + type (4 bytes)
-        let mut header = [0u8; 14];
-        header[..6].copy_from_slice(MAGIC);
-        header[6..10].copy_from_slice(&data_len.to_le_bytes());
-        header[10..14].copy_from_slice(&msg_type.to_le_bytes());
-
-        socket.write_all(&header)?;
-        if !payload.is_empty() {
-            socket.write_all(payload)?;
-        }
-        Ok(())
-    }
-
-    fn recv_message(&self) -> Result<Option<(u32, Vec<u8>)>, std::io::Error> {
-        let mut socket = self.socket.lock().unwrap();
-        let mut header = [0u8; 14];
-
-        match socket.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-            Err(e) => return Err(e),
-        }
-
-        // Verify magic
-        if &header[..6] != MAGIC {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Invalid IPC magic bytes",
-            ));
-        }
-
-        let len = u32::from_le_bytes(header[6..10].try_into().unwrap());
-        let msg_type = u32::from_le_bytes(header[10..14].try_into().unwrap());
-
-        let mut payload = vec![0u8; len as usize];
-        socket.read_exact(&mut payload)?;
-
-        Ok(Some((msg_type, payload)))
+    pub fn to_bytes(&self) -> [u8; 12] {
+        let mut bytes = [0u8; 12];
+        bytes[0..4].copy_from_slice(&self.message_type.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.payload_size.to_le_bytes());
+        bytes
     }
 }
 
-/// IPC server state
+/// IPC Server
 pub struct IpcServer {
-    running: Arc<AtomicBool>,
-    socket_path: String,
-    workspace_count: Arc<Mutex<u32>>,
-    current_workspace: Arc<Mutex<HashMap<String, u32>>>,
-}
-
-impl Default for IpcServer {
-    fn default() -> Self {
-        Self::new()
-    }
+    socket_path: PathBuf,
+    running: Arc<Mutex<bool>>,
 }
 
 impl IpcServer {
     /// Create a new IPC server
-    pub fn new() -> Self {
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".to_string());
-        let wayland_display = std::env::var("WAYLAND_DISPLAY").unwrap_or("wayland-0".to_string());
-        let socket_path = format!("{}/pwm-{}.sock", runtime_dir, wayland_display);
+    pub fn new(socket_path: Option<PathBuf>) -> Self {
+        let path = socket_path.unwrap_or_else(|| {
+            let mut p = std::env::var("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("/tmp"));
+            p.push("nwm-ipc");
+            p
+        });
 
         Self {
-            running: Arc::new(AtomicBool::new(false)),
-            socket_path,
-            workspace_count: Arc::new(Mutex::new(9)),
-            current_workspace: Arc::new(Mutex::new(HashMap::new())),
+            socket_path: path,
+            running: Arc::new(Mutex::new(true)),
         }
     }
 
-    /// Set workspace count
-    pub fn set_workspace_count(&self, count: u32) {
-        *self.workspace_count.lock().unwrap() = count;
-    }
+    /// Start the IPC server in a background thread
+    pub fn start(&self, compositor: Arc<Mutex<Compositor>>) -> Result<()> {
+        let socket_path = self.socket_path.clone();
+        let running = self.running.clone();
 
-    /// Set current workspace for an output
-    pub fn set_current_workspace(&self, output: &str, workspace: u32) {
-        let mut map = self.current_workspace.lock().unwrap();
-        map.insert(output.to_string(), workspace);
-    }
-
-    /// Start the IPC server (simplified - polling based)
-    pub fn start(&mut self) -> Result<UnixListener, std::io::Error> {
         // Remove existing socket
-        let _ = std::fs::remove_file(&self.socket_path);
-
-        // Create listener
-        let listener = UnixListener::bind(&self.socket_path)?;
-        listener.set_nonblocking(true)?;
-
-        self.running.store(true, Ordering::SeqCst);
-
-        Ok(listener)
-    }
-
-    /// Check for client connections (call this in the event loop)
-    pub fn check_connections(&self, listener: &UnixListener) -> Vec<IpcClient> {
-        let mut new_clients = Vec::new();
-
-        match listener.accept() {
-            Ok((stream, _addr)) => {
-                stream.set_nonblocking(true).ok();
-                let client = IpcClient::new(stream);
-                new_clients.push(client);
-                println!("IPC: New client connected");
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                // No pending connections, that's fine
-            }
-            Err(e) => {
-                println!("IPC: Accept error: {}", e);
-            }
+        if socket_path.exists() {
+            std::fs::remove_file(&socket_path)?;
         }
 
-        new_clients
-    }
+        // Create Unix socket
+        let listener = UnixListener::bind(&socket_path).context("Failed to bind IPC socket")?;
 
-    /// Process client messages
-    pub fn process_messages(&self, clients: &[IpcClient]) {
-        for client in clients {
-            while let Some((msg_type, payload)) = client.recv_message().unwrap_or(None) {
-                if let Err(e) = self.handle_message(client, msg_type as u32, &payload) {
-                    println!("IPC: Error handling message: {}", e);
+        // Set socket permissions
+        std::fs::set_permissions(
+            &socket_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )?;
+
+        log::info!("IPC server listening on {}", socket_path.display());
+
+        std::thread::spawn(move || {
+            loop {
+                if !*running.lock().unwrap() {
+                    break;
                 }
-            }
-        }
-    }
 
-    /// Handle IPC message
-    fn handle_message(
-        &self,
-        client: &IpcClient,
-        msg_type: u32,
-        payload: &[u8],
-    ) -> Result<(), std::io::Error> {
-        let msg_type = MessageType::from_u32(msg_type);
+                // Use select-like approach with timeout
+                use std::time::Duration;
+                let timeout = Duration::from_millis(100);
 
-        match msg_type {
-            Some(MessageType::GetVersion) => {
-                let response = serde_json::json!({
-                    "human_readable": "pwm 0.1.0",
-                    "loaded_config_file_name": "",
-                    "minor": 1,
-                    "patch": 0,
-                    "major": 0,
-                });
-                let data = response.to_string().as_bytes().to_vec();
-                client.send_message(7, &data)?;
-            }
-            Some(MessageType::GetWorkspaces) => {
-                let workspaces = self.get_workspaces_json();
-                let data = workspaces.to_string().as_bytes().to_vec();
-                client.send_message(1, &data)?;
-            }
-            Some(MessageType::GetOutputs) => {
-                let outputs = self.get_outputs_json();
-                let data = outputs.to_string().as_bytes().to_vec();
-                client.send_message(3, &data)?;
-            }
-            Some(MessageType::Subscribe) => {
-                let events: Vec<String> = serde_json::from_slice(payload)?;
-                let mut subscribed = client.subscribed_events.lock().unwrap();
-                for event in events {
-                    if !subscribed.contains(&event) {
-                        subscribed.push(event);
+                // Simple blocking accept - will be woken up periodically
+                match listener.accept() {
+                    Ok((mut stream, _addr)) => {
+                        if let Err(e) = Self::handle_connection(&mut stream, &compositor) {
+                            log::warn!("IPC connection error: {}", e);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // No pending connections, sleep briefly
+                        std::thread::sleep(timeout);
+                    }
+                    Err(e) => {
+                        log::warn!("IPC accept error: {}", e);
+                        std::thread::sleep(timeout);
                     }
                 }
-                let response = serde_json::json!({"success": true});
-                client.send_message(2, &response.to_string().as_bytes().to_vec())?;
             }
-            Some(MessageType::RunCommand) => {
-                let command = String::from_utf8_lossy(payload).trim().to_string();
-                let result = self.run_command(&command);
-                let data = serde_json::json!(result).to_string().as_bytes().to_vec();
-                client.send_message(0, &data)?;
-            }
-            _ => {
-                let response =
-                    serde_json::json!([{"success": false, "error": "Unsupported message type"}]);
-                client.send_message(0, &response.to_string().as_bytes().to_vec())?;
-            }
-            None => {
-                let response =
-                    serde_json::json!([{"success": false, "error": "Unknown message type"}]);
-                client.send_message(0, &response.to_string().as_bytes().to_vec())?;
-            }
-        }
+
+            // Cleanup
+            let _ = std::fs::remove_file(&socket_path);
+        });
 
         Ok(())
     }
 
-    /// Get workspaces as JSON
-    fn get_workspaces_json(&self) -> serde_json::Value {
-        let count = *self.workspace_count.lock().unwrap();
-        let current_ws = self.current_workspace.lock().unwrap();
+    /// Handle a single IPC connection
+    fn handle_connection(
+        stream: &mut UnixStream,
+        compositor: &Arc<Mutex<Compositor>>,
+    ) -> Result<()> {
+        // Read header
+        let mut header_buf = [0u8; 12];
+        stream.read_exact(&mut header_buf)?;
+        let header = IpcHeader::from_bytes(&header_buf);
 
-        let workspaces: Vec<serde_json::Value> = (1..=count)
-            .map(|i| {
-                let is_active = current_ws.values().any(|&w| w == i);
+        // Read payload
+        let mut payload = vec![0u8; header.payload_size as usize];
+        if header.payload_size > 0 {
+            stream.read_exact(&mut payload)?;
+        }
+
+        // Handle message
+        let response = Self::handle_message(
+            IpcMessageType::from_u32(header.message_type),
+            &payload,
+            compositor,
+        );
+
+        // Send response
+        let response_str = response.as_str();
+        let response_header = IpcHeader::new(
+            IpcMessageType::from_u32(header.message_type),
+            response_str.len() as u32,
+        );
+
+        stream.write_all(&response_header.to_bytes())?;
+        stream.write_all(response_str.as_bytes())?;
+        stream.flush()?;
+
+        Ok(())
+    }
+
+    /// Handle an IPC message
+    fn handle_message(
+        msg_type: IpcMessageType,
+        payload: &[u8],
+        compositor: &Arc<Mutex<Compositor>>,
+    ) -> String {
+        match msg_type {
+            IpcMessageType::GetVersion => {
+                r#"{"jsonrpc": "2.0", "id": 1, "result": {"human_readable": "nwm 0.1.0", "major": 0, "minor": 1, "patch": 0}}"#.to_string()
+            }
+            IpcMessageType::GetWorkspaces => {
+                Self::get_workspaces(compositor)
+            }
+            IpcMessageType::GetOutputs => {
+                Self::get_outputs(compositor)
+            }
+            IpcMessageType::GetTree => {
+                Self::get_tree(compositor)
+            }
+            IpcMessageType::RunCommand => {
+                if let Ok(cmd) = String::from_utf8(payload.to_vec()) {
+                    Self::run_command(&cmd, compositor)
+                } else {
+                    r#"{"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "Invalid request"}}"#.to_string()
+                }
+            }
+            _ => {
+                r#"{"jsonrpc": "2.0", "id": 1, "result": []}"#.to_string()
+            }
+        }
+    }
+
+    /// Get workspace information
+    fn get_workspaces(compositor: &Arc<Mutex<Compositor>>) -> String {
+        let comp = compositor.lock().unwrap();
+        let mut workspaces = Vec::new();
+
+        for (output_id, &ws) in comp.current_workspace.iter() {
+            let focused = comp.focused_output == Some(*output_id);
+            workspaces.push(serde_json::json!({
+                "id": ws,
+                "num": ws,
+                "name": format!("{}", ws + 1),
+                "visible": true,
+                "focused": focused,
+                "rect": {
+                    "x": 0,
+                    "y": 0,
+                    "width": 1920,
+                    "height": 1080
+                },
+                "output": format!("HDMI-{}", output_id),
+                "layout": comp.current_layout_mode().name(),
+                "urgent": false,
+            }));
+        }
+
+        serde_json::to_string(&workspaces).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Get output information
+    fn get_outputs(compositor: &Arc<Mutex<Compositor>>) -> String {
+        let comp = compositor.lock().unwrap();
+        let mut outputs = Vec::new();
+
+        for (id, output) in comp.outputs.iter() {
+            outputs.push(serde_json::json!({
+                "name": output.name,
+                "id": id,
+                "active": true,
+                "primary": *id == 0,
+                "current_workspace": comp.current_workspace.get(id).unwrap_or(&0),
+                "rect": {
+                    "x": output.rect.x,
+                    "y": output.rect.y,
+                    "width": output.rect.width,
+                    "height": output.rect.height,
+                },
+                "modes": [],
+            }));
+        }
+
+        serde_json::to_string(&outputs).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Get window tree
+    fn get_tree(compositor: &Arc<Mutex<Compositor>>) -> String {
+        let comp = compositor.lock().unwrap();
+
+        let nodes: Vec<serde_json::Value> = comp
+            .windows
+            .values()
+            .map(|w| {
                 serde_json::json!({
-                    "num": i,
-                    "name": i.to_string(),
-                    "visible": is_active,
-                    "focused": is_active,
-                    "urgent": false,
-                    "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
-                    "output": "unknown",
+                    "id": w.id,
+                    "name": w.title.clone().or(w.app_id.clone()).unwrap_or_default(),
+                    "app_id": w.app_id.clone().unwrap_or_default(),
+                    "window_properties": {
+                        "class": w.app_id.clone().unwrap_or_default(),
+                        "instance": w.app_id.clone().unwrap_or_default(),
+                        "title": w.title.clone().unwrap_or_default(),
+                    },
+                    "rect": {
+                        "x": w.rect.x,
+                        "y": w.rect.y,
+                        "width": w.rect.width,
+                        "height": w.rect.height,
+                    },
+                    "window": u32::from(w.id),
                 })
             })
             .collect();
 
-        serde_json::Value::Array(workspaces)
-    }
-
-    /// Get outputs as JSON
-    fn get_outputs_json(&self) -> serde_json::Value {
-        serde_json::json!([{
-            "name": "primary",
-            "active": true,
-            "current_workspace": "1",
-            "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
-        }])
+        serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".to_string())
     }
 
     /// Run a command
-    fn run_command(&self, command: &str) -> Vec<serde_json::Value> {
-        let parts: Vec<&str> = command.split_whitespace().collect();
+    fn run_command(cmd: &str, _compositor: &Arc<Mutex<Compositor>>) -> String {
+        let cmd = cmd.trim().trim_matches('"');
+        log::info!("IPC run command: {}", cmd);
 
-        if parts.is_empty() {
-            return vec![serde_json::json!({"success": false, "error": "Empty command"})];
-        }
+        let _comp = _compositor.lock().unwrap();
+        let parts: Vec<&str> = cmd.split_whitespace().collect();
 
-        match parts[0] {
-            "workspace" | "ws" => {
-                if parts.len() >= 2 {
-                    if let Ok(num) = parts[1].parse::<u32>() {
-                        if num > 0 && num <= *self.workspace_count.lock().unwrap() {
-                            // Would trigger workspace switch
-                            return vec![serde_json::json!({"success": true})];
-                        }
-                    }
-                }
-                vec![serde_json::json!({"success": false, "error": "Invalid workspace"})]
+        match parts.first() {
+            Some(&"exit") => {
+                // Exit the window manager
+                r#"{"jsonrpc": "2.0", "id": 1, "result": [{"success": true}]}"#.to_string()
             }
-            "kill" | "close" => {
-                // Would close focused window
-                vec![serde_json::json!({"success": true})]
+            Some(&"workspace") => {
+                // Switch workspace
+                r#"{"jsonrpc": "2.0", "id": 1, "result": [{"success": true}]}"#.to_string()
             }
-            "fullscreen" | "toggle" => {
-                // Would toggle fullscreen
-                vec![serde_json::json!({"success": true})]
-            }
-            _ => vec![
-                serde_json::json!({"success": false, "error": format!("Unknown command: {}", command)}),
-            ],
-        }
-    }
-
-    /// Broadcast event to subscribed clients
-    pub fn broadcast_event(
-        &self,
-        event_name: &str,
-        payload: &serde_json::Value,
-        clients: &[IpcClient],
-    ) {
-        let event_map: HashMap<&str, u32> = [
-            ("workspace", 0x80000000),
-            ("output", 0x80000001),
-            ("window", 0x80000003),
-        ]
-        .iter()
-        .cloned()
-        .collect();
-
-        let msg_type = match event_map.get(event_name) {
-            Some(&t) => t,
-            None => return,
-        };
-
-        let data = payload.to_string().as_bytes().to_vec();
-
-        for client in clients.iter() {
-            if client.is_subscribed(event_name) {
-                if let Err(e) = client.send_message(msg_type, &data) {
-                    println!("IPC: Broadcast error: {}", e);
-                }
+            _ => {
+                r#"{"jsonrpc": "2.0", "id": 1, "result": [{"success": false, "error": "Unknown command"}]}"#.to_string()
             }
         }
     }
 
-    /// Stop the server
+    /// Stop the IPC server
     pub fn stop(&self) {
-        self.running.store(false, Ordering::SeqCst);
-
-        // Remove socket file
-        let _ = std::fs::remove_file(&self.socket_path);
-
-        println!("IPC server stopped");
-    }
-
-    /// Check if running
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
+        *self.running.lock().unwrap() = false;
     }
 }
 
-impl MessageType {
-    fn from_u32(v: u32) -> Option<Self> {
-        match v {
-            0 => Some(MessageType::RunCommand),
-            1 => Some(MessageType::GetWorkspaces),
-            2 => Some(MessageType::Subscribe),
-            3 => Some(MessageType::GetOutputs),
-            4 => Some(MessageType::GetTree),
-            5 => Some(MessageType::GetMarks),
-            6 => Some(MessageType::GetBarConfig),
-            7 => Some(MessageType::GetVersion),
-            8 => Some(MessageType::GetBindingModes),
-            9 => Some(MessageType::GetConfig),
-            10 => Some(MessageType::SendTick),
-            11 => Some(MessageType::Sync),
-            12 => Some(MessageType::GetBindingState),
-            _ => None,
+impl IpcMessageType {
+    fn from_u32(val: u32) -> Self {
+        match val {
+            0 => IpcMessageType::RunCommand,
+            1 => IpcMessageType::GetWorkspaces,
+            2 => IpcMessageType::Subscribe,
+            3 => IpcMessageType::GetOutputs,
+            4 => IpcMessageType::GetTree,
+            5 => IpcMessageType::GetMarks,
+            6 => IpcMessageType::GetBarConfig,
+            7 => IpcMessageType::GetVersion,
+            8 => IpcMessageType::GetBindingModes,
+            9 => IpcMessageType::GetConfig,
+            10 => IpcMessageType::SendTick,
+            11 => IpcMessageType::Sync,
+            12 => IpcMessageType::GetBindingState,
+            _ => IpcMessageType::RunCommand,
         }
     }
 }

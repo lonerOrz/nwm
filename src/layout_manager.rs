@@ -1,355 +1,158 @@
-//! Layout Manager
-//!
-//! Manages layouts for multiple outputs and workspaces.
-//! Handles window placement, layout cycling, workspace management.
+//! Layout Manager - manages layouts across outputs and workspaces
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
 
-use crate::decoration::{BorderConfig, DecorationStyle};
-use crate::event::{Event, EventBus};
-use crate::layouts::{Layout, LayoutGeometry};
-use crate::objects::{Output, Window, WindowId, Workspace};
-use crate::protocol::Area;
+use crate::layout::{Layouts, WindowRect};
+use crate::output::Output;
+use crate::types::{LayoutMode, OutputId, WindowId};
 
-/// Layout Manager configuration
-#[derive(Debug, Clone)]
-pub struct LayoutManagerConfig {
-    pub num_workspaces: u32,
-    pub gap: i32,
-    pub border_width: i32,
-    pub border_color: BorderConfig,
-    pub focused_border_color: BorderConfig,
-    pub decoration_style: DecorationStyle,
-}
-
-impl Default for LayoutManagerConfig {
-    fn default() -> Self {
-        Self {
-            num_workspaces: 9,
-            gap: 4,
-            border_width: 2,
-            border_color: BorderConfig::default(),
-            focused_border_color: BorderConfig {
-                width: 2,
-                color: crate::decoration::Color(76, 76, 76, 255),
-                focused_color: crate::decoration::Color(82, 148, 226, 255),
-            },
-            decoration_style: DecorationStyle::default(),
-        }
-    }
-}
-
-/// Layout Manager - manages layouts for multiple outputs and workspaces
 pub struct LayoutManager {
-    config: LayoutManagerConfig,
-    event_bus: Arc<EventBus>,
-    layouts: Vec<Box<dyn Layout + Send + Sync>>,
-    layout_names: Vec<String>,
-    current_layout_index: usize,
-    workspaces: HashMap<u32, HashMap<u32, Arc<Mutex<Workspace>>>>,
-    active_workspace: HashMap<u32, u32>,
-    window_workspace: HashMap<u32, (u32, u32)>,
-    outputs: HashMap<u32, Output>,
+    layouts: HashMap<OutputId, HashMap<u32, LayoutMode>>,
+    active_workspace: HashMap<OutputId, u32>,
+    workspace_count: u32,
+    default_layout: LayoutMode,
 }
 
 impl LayoutManager {
-    pub fn new(
-        config: LayoutManagerConfig,
-        event_bus: Arc<EventBus>,
-        layouts: Vec<Box<dyn Layout + Send + Sync>>,
-    ) -> Self {
-        let layout_names: Vec<String> = layouts.iter().map(|l| l.name()).collect();
-
+    pub fn new(workspace_count: u32) -> Self {
         Self {
-            config,
-            event_bus,
-            layouts,
-            layout_names,
-            current_layout_index: 0,
-            workspaces: HashMap::new(),
+            layouts: HashMap::new(),
             active_workspace: HashMap::new(),
-            window_workspace: HashMap::new(),
-            outputs: HashMap::new(),
+            workspace_count,
+            default_layout: LayoutMode::Tile,
         }
     }
 
-    pub fn with_default_layouts(config: LayoutManagerConfig, event_bus: Arc<EventBus>) -> Self {
-        use crate::layouts::{
-            CenteredMasterLayout, GridLayout, MonocleLayout, TabbedLayout, ThreeColumnLayout,
-            TileLayout,
-        };
+    pub fn set_output(&mut self, output_id: OutputId) {
+        if !self.layouts.contains_key(&output_id) {
+            let mut ws_layouts = HashMap::new();
+            for ws in 0..self.workspace_count {
+                ws_layouts.insert(ws, self.default_layout);
+            }
+            self.layouts.insert(output_id, ws_layouts);
+        }
+        self.active_workspace.entry(output_id).or_insert(0);
+    }
 
-        let layouts: Vec<Box<dyn Layout + Send + Sync>> = vec![
-            Box::new(TileLayout::new()),
-            Box::new(GridLayout::new()),
-            Box::new(MonocleLayout::new()),
-            Box::new(ThreeColumnLayout::new()),
-            Box::new(CenteredMasterLayout::new()),
-            Box::new(TabbedLayout::new()),
+    pub fn remove_output(&mut self, output_id: OutputId) {
+        self.layouts.remove(&output_id);
+        self.active_workspace.remove(&output_id);
+    }
+
+    pub fn active_workspace(&self, output_id: OutputId) -> u32 {
+        self.active_workspace.get(&output_id).copied().unwrap_or(0)
+    }
+
+    pub fn set_active_workspace(&mut self, output_id: OutputId, workspace: u32) {
+        if workspace < self.workspace_count {
+            self.active_workspace.insert(output_id, workspace);
+        }
+    }
+
+    pub fn next_workspace(&mut self, output_id: OutputId) {
+        let current = self.active_workspace(output_id);
+        let next = (current + 1) % self.workspace_count;
+        self.active_workspace.insert(output_id, next);
+    }
+
+    pub fn prev_workspace(&mut self, output_id: OutputId) {
+        let current = self.active_workspace(output_id);
+        let prev = if current == 0 {
+            self.workspace_count - 1
+        } else {
+            current - 1
+        };
+        self.active_workspace.insert(output_id, prev);
+    }
+
+    pub fn get_layout(&self, output_id: OutputId, workspace: u32) -> LayoutMode {
+        self.layouts
+            .get(&output_id)
+            .and_then(|ws| ws.get(&workspace))
+            .copied()
+            .unwrap_or(self.default_layout)
+    }
+
+    pub fn set_layout(&mut self, output_id: OutputId, workspace: u32, layout: LayoutMode) {
+        self.layouts
+            .entry(output_id)
+            .or_insert_with(HashMap::new)
+            .insert(workspace, layout);
+    }
+
+    pub fn cycle_layout(&mut self, output_id: OutputId) {
+        let workspace = self.active_workspace(output_id);
+        let current = self.get_layout(output_id, workspace);
+
+        let layouts = [
+            LayoutMode::Tile,
+            LayoutMode::Grid,
+            LayoutMode::Monocle,
+            LayoutMode::ThreeCol,
+            LayoutMode::CenteredMaster,
+            LayoutMode::Tabbed,
         ];
 
-        Self::new(config, event_bus, layouts)
+        let next = layouts
+            .iter()
+            .position(|&l| l == current)
+            .map(|i| (i + 1) % layouts.len())
+            .unwrap_or(0);
+
+        self.set_layout(output_id, workspace, layouts[next]);
     }
 
-    pub fn config(&self) -> &LayoutManagerConfig {
-        &self.config
-    }
-
-    pub fn add_output(&mut self, output_id: u32) {
-        let mut output_workspaces = HashMap::new();
-        for ws_id in 0..self.config.num_workspaces {
-            output_workspaces.insert(ws_id, Arc::new(Mutex::new(Workspace::new(ws_id))));
-        }
-        self.workspaces.insert(output_id, output_workspaces);
-        self.active_workspace.insert(output_id, 0);
-    }
-
-    pub fn remove_output(&mut self, output_id: u32) {
-        self.workspaces.remove(&output_id);
-        self.active_workspace.remove(&output_id);
-        self.outputs.remove(&output_id);
-    }
-
-    pub fn add_window(&mut self, output_id: u32, window_id: WindowId) {
-        let workspace_id = self.active_workspace.get(&output_id).copied().unwrap_or(0);
-
-        if let Some(output_workspaces) = self.workspaces.get(&output_id) {
-            if let Some(workspace) = output_workspaces.get(&workspace_id) {
-                if let Ok(mut ws) = workspace.lock() {
-                    ws.add_window(window_id);
-                }
-            }
-        }
-
-        self.window_workspace
-            .insert(window_id, (output_id, workspace_id));
-    }
-
-    pub fn remove_window(&mut self, window_id: WindowId) {
-        if let Some((output_id, workspace_id)) = self.window_workspace.remove(&window_id) {
-            if let Some(output_workspaces) = self.workspaces.get(&output_id) {
-                if let Some(workspace) = output_workspaces.get(&workspace_id) {
-                    if let Ok(mut ws) = workspace.lock() {
-                        ws.remove_window(window_id);
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn get_window_workspace(&self, window_id: WindowId) -> Option<(u32, u32)> {
-        self.window_workspace.get(&window_id).copied()
-    }
-
-    pub fn switch_workspace(&mut self, output_id: u32, workspace_id: u32) {
-        if workspace_id >= self.config.num_workspaces {
-            return;
-        }
-
-        let old_workspace = self.active_workspace.get(&output_id).copied().unwrap_or(0);
-        self.active_workspace.insert(output_id, workspace_id);
-
-        self.event_bus.publish(&Event::WorkspaceSwitched(
-            crate::event::WorkspaceSwitchedData {
-                current_workspace: workspace_id,
-                old_workspace,
-                output_name: self
-                    .outputs
-                    .get(&output_id)
-                    .and_then(|o| o.name.clone())
-                    .unwrap_or_default(),
-            },
-        ));
-    }
-
-    pub fn move_window_to_workspace(&mut self, window_id: WindowId, workspace_id: u32) {
-        if workspace_id >= self.config.num_workspaces {
-            return;
-        }
-
-        if let Some((output_id, _)) = self.window_workspace.get(&window_id).copied() {
-            if let Some(output_workspaces) = self.workspaces.get(&output_id) {
-                if let Some(workspace) = output_workspaces.get(&workspace_id) {
-                    if let Ok(mut ws) = workspace.lock() {
-                        ws.add_window(window_id);
-                    }
-                }
-            }
-
-            self.window_workspace
-                .insert(window_id, (output_id, workspace_id));
-        }
-    }
-
-    pub fn active_workspace_for_output(&self, output_id: u32) -> Option<u32> {
-        self.active_workspace.get(&output_id).copied()
-    }
-
-    pub fn get_workspace(
+    pub fn calculate_layout(
         &self,
-        output_id: u32,
-        workspace_id: u32,
-    ) -> Option<Arc<Mutex<Workspace>>> {
-        self.workspaces.get(&output_id)?.get(&workspace_id).cloned()
-    }
-
-    pub fn get_active_workspace(&self, output_id: u32) -> Option<Arc<Mutex<Workspace>>> {
-        let workspace_id = self.active_workspace.get(&output_id).copied().unwrap_or(0);
-        self.get_workspace(output_id, workspace_id)
-    }
-
-    pub fn current_layout(&self) -> &Box<dyn Layout + Send + Sync> {
-        &self.layouts[self.current_layout_index]
-    }
-
-    pub fn current_layout_name(&self) -> &str {
-        &self.layout_names[self.current_layout_index]
-    }
-
-    pub fn cycle_layout(&mut self) {
-        self.current_layout_index = (self.current_layout_index + 1) % self.layouts.len();
-        self.event_bus
-            .publish(&Event::LayoutChanged(crate::event::LayoutChangedData {
-                layout_name: self.current_layout_name().to_string(),
-            }));
-    }
-
-    pub fn cycle_layout_reverse(&mut self) {
-        if self.current_layout_index == 0 {
-            self.current_layout_index = self.layouts.len() - 1;
-        } else {
-            self.current_layout_index -= 1;
-        }
-        self.event_bus
-            .publish(&Event::LayoutChanged(crate::event::LayoutChangedData {
-                layout_name: self.current_layout_name().to_string(),
-            }));
-    }
-
-    pub fn calculate_layout(&self, output_id: u32) -> Vec<(Window, LayoutGeometry)> {
-        let workspace = match self.get_active_workspace(output_id) {
-            Some(ws) => ws,
-            None => return vec![],
-        };
-
-        let ws = match workspace.lock() {
-            Ok(ws) => ws,
-            Err(_) => return vec![],
-        };
-
-        let output = match self.outputs.get(&output_id) {
-            Some(o) => o,
-            None => return vec![],
-        };
-
-        let area = Area::new(output.x, output.y, output.width, output.height);
-
-        let window_ids = ws.windows.clone();
-        let focused_window = ws.focused_window;
-
-        let windows: Vec<Window> = window_ids.iter().map(|&id| Window::new(id)).collect();
-
-        let focused = focused_window.and_then(|fid| windows.iter().find(|w| w.id == fid));
-
-        self.current_layout().calculate(&windows, area, focused)
-    }
-
-    pub fn focus_next(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.focus_next();
-            }
-        }
-    }
-
-    pub fn focus_prev(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.focus_prev();
-            }
-        }
-    }
-
-    pub fn swap_next(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.swap_next();
-            }
-        }
-    }
-
-    pub fn swap_prev(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.swap_prev();
-            }
-        }
-    }
-
-    pub fn promote(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.promote();
-            }
-        }
-    }
-
-    pub fn cycle_tabs_forward(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.cycle_tabs_forward();
-            }
-        }
-    }
-
-    pub fn cycle_tabs_backward(&mut self, output_id: u32) {
-        if let Some(workspace) = self.get_active_workspace(output_id) {
-            if let Ok(mut ws) = workspace.lock() {
-                ws.cycle_tabs_backward();
-            }
-        }
-    }
-
-    pub fn set_output(&mut self, output: Output) {
+        output: &Output,
+        tiled_windows: &[WindowId],
+        floating_windows: &[WindowId],
+    ) -> HashMap<WindowId, WindowRect> {
         let output_id = output.id;
-        self.outputs.insert(output_id, output);
-        if !self.workspaces.contains_key(&output_id) {
-            self.add_output(output_id);
+        let workspace = self.active_workspace(output_id);
+        let layout_mode = self.get_layout(output_id, workspace);
+
+        let output_rect = output.rect;
+
+        if tiled_windows.is_empty() {
+            return HashMap::new();
         }
-    }
 
-    pub fn gap(&self) -> i32 {
-        self.config.gap
-    }
+        let window_rects: Vec<WindowRect> = tiled_windows
+            .iter()
+            .enumerate()
+            .map(|(i, _)| WindowRect::new(0, 0, 0, 0, i))
+            .collect();
 
-    pub fn border_width(&self) -> i32 {
-        self.config.border_width
-    }
+        let rects = Layouts::from_mode(layout_mode).layout(&window_rects, output_rect);
 
-    pub fn border_config(&self) -> &BorderConfig {
-        &self.config.border_color
-    }
+        let mut result = HashMap::new();
+        for (i, window_id) in tiled_windows.iter().enumerate() {
+            if i < rects.len() {
+                result.insert(*window_id, rects[i]);
+            }
+        }
 
-    pub fn focused_border_config(&self) -> &BorderConfig {
-        &self.config.focused_border_color
-    }
+        let mut float_x = output_rect.x + 50;
+        let mut float_y = output_rect.y + 50;
 
-    pub fn decoration_style(&self) -> &DecorationStyle {
-        &self.config.decoration_style
-    }
+        for (i, window_id) in floating_windows.iter().enumerate() {
+            let width = 600u32.saturating_sub((i * 50) as u32);
+            let height = 400u32.saturating_sub((i * 30) as u32);
+            result.insert(
+                *window_id,
+                WindowRect::new(float_x, float_y, width, height, 0),
+            );
+            float_x = float_x.saturating_add(30);
+            float_y = float_y.saturating_add(30);
+        }
 
-    pub fn window_count(&self) -> usize {
-        self.window_workspace.len()
-    }
-
-    pub fn workspace_count(&self) -> u32 {
-        self.config.num_workspaces
+        result
     }
 }
 
 impl Default for LayoutManager {
     fn default() -> Self {
-        Self::with_default_layouts(LayoutManagerConfig::default(), Arc::new(EventBus::new()))
+        Self::new(9)
     }
 }

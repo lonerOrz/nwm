@@ -1,79 +1,59 @@
-//! Window Controller Module
-//!
-//! Handles window lifecycle commands (close, fullscreen, quit).
+//! Window controller - handles window control commands
 
-use std::sync::{Arc, RwLock};
-
-use crate::event::{Event, EventBus};
-use crate::objects::{OutputId, WindowId};
-
-/// Window controller for handling window lifecycle commands
-pub struct WindowController {
-    event_bus: Arc<EventBus>,
-    focused_window: RwLock<Option<WindowId>>,
-    focused_output: RwLock<Option<OutputId>>,
-}
+pub struct WindowController;
 
 impl WindowController {
-    pub fn new(event_bus: Arc<EventBus>) -> Self {
-        let controller = Self {
-            event_bus,
-            focused_window: RwLock::new(None),
-            focused_output: RwLock::new(None),
-        };
-        controller.setup_subscriptions();
-        controller
+    pub fn new() -> Self {
+        Self
     }
 
-    fn setup_subscriptions(&self) {
-        // Subscribe to focus changes
-        // These would be set up with actual event handlers
-        // For now, we provide the interface
+    pub fn close_window(&self, window_id: u32) {
+        log::info!("Closing window: {}", window_id);
     }
 
-    pub fn set_focused_window(&self, window_id: Option<WindowId>) {
-        *self.focused_window.write().unwrap() = window_id;
+    pub fn kill_client(&self, window_id: u32) {
+        log::warn!("Killing client for window: {}", window_id);
     }
 
-    pub fn set_focused_output(&self, output_id: Option<OutputId>) {
-        *self.focused_output.write().unwrap() = output_id;
+    pub fn set_fullscreen(&self, window_id: u32, fullscreen: bool) {
+        log::info!("Window {} fullscreen: {}", window_id, fullscreen);
     }
 
-    /// Handle close window command
-    pub fn close_window(&self) {
-        if let Some(window_id) = *self.focused_window.read().unwrap() {
-            self.event_bus
-                .publish(&Event::WindowClosed(crate::event::WindowClosedData {
-                    window_id,
-                }));
-        }
+    pub fn set_floating(&self, window_id: u32, floating: bool) {
+        log::info!("Window {} floating: {}", window_id, floating);
     }
 
-    /// Handle toggle fullscreen command
-    pub fn toggle_fullscreen(&self) {
-        if let Some(window_id) = *self.focused_window.read().unwrap() {
-            self.event_bus.publish(&Event::CommandToggleFullscreen);
-        }
+    pub fn set_sticky(&self, window_id: u32, sticky: bool) {
+        log::info!("Window {} sticky: {}", window_id, sticky);
     }
 
-    /// Handle quit command
-    pub fn quit(&self) {
-        self.event_bus.publish(&Event::CommandQuit);
+    pub fn minimize(&self, window_id: u32) {
+        log::info!("Minimizing window: {}", window_id);
     }
 
-    /// Get current focused window
-    pub fn focused_window(&self) -> Option<WindowId> {
-        *self.focused_window.read().unwrap()
+    pub fn unminimize(&self, window_id: u32) {
+        log::info!("Unminimizing window: {}", window_id);
     }
 
-    /// Get current focused output
-    pub fn focused_output(&self) -> Option<OutputId> {
-        *self.focused_output.read().unwrap()
+    pub fn raise(&self, window_id: u32) {
+        log::debug!("Raising window: {}", window_id);
+    }
+
+    pub fn lower(&self, window_id: u32) {
+        log::debug!("Lowering window: {}", window_id);
+    }
+
+    pub fn move_to_workspace(&self, window_id: u32, workspace: u32) {
+        log::info!("Moving window {} to workspace {}", window_id, workspace);
+    }
+
+    pub fn move_to_output(&self, window_id: u32, output: &str) {
+        log::info!("Moving window {} to output {}", window_id, output);
     }
 }
 
 impl Default for WindowController {
     fn default() -> Self {
-        Self::new(Arc::new(EventBus::new()))
+        Self::new()
     }
 }

@@ -1,73 +1,46 @@
-//! Application Launcher Module
-//!
-//! Spawns applications in response to command events.
+//! Application launcher
 
 use std::process::Command;
-use std::sync::Arc;
 
-use crate::event::EventBus;
-
-/// Application launcher for spawning programs
-pub struct ApplicationLauncher {
-    event_bus: Arc<EventBus>,
-    terminal: String,
-    launcher: String,
-}
+pub struct ApplicationLauncher;
 
 impl ApplicationLauncher {
-    pub fn new(event_bus: Arc<EventBus>, terminal: String, launcher: String) -> Self {
-        let launcher = Self {
-            event_bus,
-            terminal,
-            launcher,
-        };
-        launcher.setup_subscriptions();
-        launcher
+    pub fn new() -> Self {
+        Self
     }
 
-    fn setup_subscriptions(&self) {
-        // Subscribe to spawn commands
-    }
+    pub fn launch(&self, app: &str) {
+        log::info!("Launching application: {}", app);
 
-    /// Spawn terminal
-    pub fn spawn_terminal(&self) {
-        self.spawn(&self.terminal);
-    }
+        let result = Command::new("sh").arg("-c").arg(app).spawn();
 
-    /// Spawn launcher
-    pub fn spawn_launcher(&self) {
-        self.spawn(&self.launcher);
-    }
-
-    /// Spawn a program
-    fn spawn(&self, command: &str) {
-        match Command::new("sh").arg("-c").arg(command).spawn() {
-            Ok(_child) => {
-                log::info!("Spawned: {}", command);
-            }
-            Err(e) => {
-                log::error!("Failed to spawn {}: {}", command, e);
-            }
+        match result {
+            Ok(_) => log::info!("Launched: {}", app),
+            Err(e) => log::error!("Failed to launch {}: {}", app, e),
         }
     }
 
-    /// Update terminal command
-    pub fn set_terminal(&mut self, terminal: String) {
-        self.terminal = terminal;
+    pub fn launch_terminal(&self, terminal: &str, app: Option<&str>) {
+        let cmd = match app {
+            Some(a) => format!("{} -e {}", terminal, a),
+            None => terminal.to_string(),
+        };
+
+        self.launch(&cmd);
     }
 
-    /// Update launcher command
-    pub fn set_launcher(&mut self, launcher: String) {
-        self.launcher = launcher;
+    pub fn spawn(&self, program: &str, args: &[&str]) {
+        let result = Command::new(program).args(args).spawn();
+
+        match result {
+            Ok(_) => log::info!("Spawned: {} {:?}", program, args),
+            Err(e) => log::error!("Failed to spawn {}: {}", program, e),
+        }
     }
 }
 
 impl Default for ApplicationLauncher {
     fn default() -> Self {
-        Self::new(
-            Arc::new(EventBus::new()),
-            "foot".to_string(),
-            "fuzzel".to_string(),
-        )
+        Self::new()
     }
 }
